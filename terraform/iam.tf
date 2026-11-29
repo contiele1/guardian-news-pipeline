@@ -44,3 +44,30 @@ resource "aws_iam_role_policy_attachment" "lambda_basic_execution" {
   role       = aws_iam_role.lambda_role.name
   policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
 }
+
+
+## POLICY TO READ API KEY PARAMETER 
+
+data "aws_region" "current" {}
+
+data "aws_caller_identity" "current" {}
+
+data "aws_iam_policy_document" "lambda_ssm_policy" {
+  statement {
+    resources = ["arn:aws:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter${var.api_key_parameter_name}"]
+    # Build the parameter's ARN instead of using an aws_ssm_parameter data source,
+    # which would copy the decrypted key into the Terraform state.
+
+    actions = ["ssm:GetParameter"]
+  }
+}
+
+resource "aws_iam_policy" "lambda_ssm" {
+  name   = "lambda-ssm"
+  policy = data.aws_iam_policy_document.lambda_ssm_policy.json
+}
+
+resource "aws_iam_role_policy_attachment" "lambda_ssm_policy_attachment" {
+  role       = aws_iam_role.lambda_role.name
+  policy_arn = aws_iam_policy.lambda_ssm.arn
+}
