@@ -1,7 +1,40 @@
-from src.main import call_api, process_response_json, send_to_queue, lambda_handler
+from src.main import (
+    get_api_key,
+    call_api,
+    process_response_json,
+    send_to_queue,
+    lambda_handler,
+)
 import pytest
 from unittest.mock import patch, MagicMock
 import json
+
+
+class TestGetApiKey:
+
+    def test_function_returns_api_key_if_present_in_env(self, monkeypatch):
+        monkeypatch.setenv("GUARDIAN_API_KEY", "this_is_the_key")
+        with patch("boto3.client") as mock_boto_client:
+            assert get_api_key() == "this_is_the_key"
+        mock_boto_client.assert_not_called()
+
+    def test_function_returns_param_if_key_not_present_in_env(self, monkeypatch):
+        monkeypatch.delenv("GUARDIAN_API_KEY", raising=False)
+        monkeypatch.setenv("API_KEY_PARAMETER", "secret_name")
+        with patch("boto3.client") as mock_boto_client:
+            mock_ssm = mock_boto_client.return_value
+            mock_ssm.get_parameter.return_value = {"Parameter": {"Value": "ssm_key"}}
+            assert get_api_key() == "ssm_key"
+        mock_boto_client.assert_called_once_with("ssm", region_name="eu-west-2")
+        mock_ssm.get_parameter.assert_called_once_with(
+            Name="secret_name", WithDecryption=True
+        )
+
+    def test_function_raises_value_error_if_key_or_param_absent(self, monkeypatch):
+        monkeypatch.delenv("GUARDIAN_API_KEY", raising=False)
+        monkeypatch.delenv("API_KEY_PARAMETER", raising=False)
+        with pytest.raises(ValueError, match="No API key"):
+            get_api_key()
 
 
 def get_test_data():
@@ -72,15 +105,15 @@ class TestLambdaHandler:
         with pytest.raises(ValueError):
             lambda_handler(event, {})
 
+    @patch("src.main.get_api_key", return_value="foo")
     @patch("src.main.call_api")
     @patch("src.main.send_to_queue")
-    def test_function_calls_call_api_and_send_to_queue(self, mock_send, mock_call):
-        event = {
-            "content": "Harry Potter",
-            "api_key": "foo",
-            "sqs_name": "guardian_content",
-        }
+    def test_function_calls_call_api_and_send_to_queue(
+        self, mock_send, mock_call, mock_get_key
+    ):
+        event = {"content": "Harry Potter", "sqs_name": "guardian_content"}
         mock_call.return_value = "Article on Harry Potter"
         lambda_handler(event, {})
+        mock_get_key.assert_called_once_with()
         mock_call.assert_called_once_with("foo", "Harry Potter", None)
         mock_send.assert_called_once_with("Article on Harry Potter", "guardian_content")
