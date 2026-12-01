@@ -2,7 +2,6 @@ from datetime import datetime
 import time
 from src.main import lambda_handler
 from dotenv import load_dotenv
-import os
 
 if __name__ == "__main__":
     while True:
@@ -32,10 +31,8 @@ if __name__ == "__main__":
         if sqs_name:
             break       
     load_dotenv()
-    api_key = os.environ["API-KEY"]
     event = {
         "content": content,
-        "api_key": api_key,
         "date": date,
         "sqs_name": sqs_name
     }

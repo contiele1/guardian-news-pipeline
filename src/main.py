@@ -3,8 +3,37 @@ from botocore.exceptions import ClientError
 import requests
 import boto3
 import json
+import os
 
 GUARDIANAPIS_URL = "https://content.guardianapis.com/search"
+
+
+def get_api_key() -> str:
+    """Return the Guardian API key.
+
+    Locally, the key is read from the GUARDIAN_API_KEY environment variable,
+    which local.py loads from .env. In Lambda, that variable is not set, so
+    the key is read from the SSM SecureString parameter whose name is in
+    API_KEY_PARAMETER (set by Terraform).
+
+    Returns:
+        str: The Guardian API key.
+
+    Raises:
+        ValueError: If neither GUARDIAN_API_KEY nor API_KEY_PARAMETER is set.
+        botocore.exceptions.ClientError: If the SSM call fails, for example
+            because the parameter doesn't exist or the role can't read it.
+    """
+    if api_key := os.getenv("GUARDIAN_API_KEY"):
+        return api_key
+    elif parameter_name := os.getenv("API_KEY_PARAMETER"):
+        ssm = boto3.client("ssm", region_name="eu-west-2")
+        response = ssm.get_parameter(Name=parameter_name, WithDecryption=True)
+        return response["Parameter"]["Value"]
+    else:
+        raise ValueError(
+            "No API key: set GUARDIAN_API_KEY (local) or API_KEY_PARAMETER (Lambda)"
+        )
 
 
 def call_api(
@@ -22,7 +51,6 @@ def call_api(
         Optional[list[dict[str, Any]]]: A list of relevant searches, or None
         if something went wrong.
     """
-
     params = {"q": content, "from-date": date, "order-by": "newest", "api-key": api_key}
     response = requests.get(url=GUARDIANAPIS_URL, params=params)
 
@@ -84,10 +112,10 @@ def lambda_handler(event, context):
         else:
             raise ValueError(f"A required key is missing from event: {key}")
 
-    api_key = required_contents("api_key")
     content = required_contents("content")
     sqs_name = required_contents("sqs_name")
     date = event.get("date")
+    api_key = get_api_key()
 
     if messages := call_api(api_key, content, date):
         send_to_queue(messages, sqs_name)
