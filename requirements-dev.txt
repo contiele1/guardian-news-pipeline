@@ -1,4 +1,6 @@
 -r requirements.txt
+boto3==1.44.3
+python-dotenv==1.2.4
 bandit==1.9.4
 black==26.10.1
 coverage==7.17.3
