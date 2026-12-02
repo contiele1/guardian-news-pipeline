@@ -1,3 +1,5 @@
+![CI](https://github.com/contiele1/guardian-news-pipeline/actions/workflows/ci.yml/badge.svg)
+
 # Guardian News Pipeline
 
 A serverless pipeline on AWS that searches the [Guardian Open Platform API](https://open-platform.theguardian.com/) for articles and publishes them as JSON messages to an SQS queue, ready for downstream consumers. The infrastructure is defined in Terraform, with remote state in a versioned, encrypted S3 bucket.
