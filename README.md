@@ -42,7 +42,11 @@ The Lambda takes a search term and an optional start date, reads the Guardian AP
 - Python 3.12
 - Terraform 1.10 or later
 - An AWS account, with the AWS CLI configured (`aws configure`)
-- A free Guardian API key from the [Open Platform](https://open-platform.theguardian.com/access/)
+- A free ("developer") Guardian API key from the [Open Platform](https://open-platform.theguardian.com/access/)
+
+## Data source
+
+Article data comes from the [Guardian Open Platform](https://open-platform.theguardian.com/) content API. The developer API key is for non-commercial use only, and this project is a non-commercial portfolio project. All article content remains the property of Guardian News & Media. The key allows up to 1 call per second and 500 calls per day, so the pipeline is designed to stay well within both limits.
 
 ## Local development
 
