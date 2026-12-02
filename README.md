@@ -46,7 +46,9 @@ The Lambda takes a search term and an optional start date, reads the Guardian AP
 
 ## Data source
 
-Article data comes from the [Guardian Open Platform](https://open-platform.theguardian.com/) content API. The developer API key is for non-commercial use only, and this project is a non-commercial portfolio project. All article content remains the property of Guardian News & Media. The key allows up to 1 call per second and 500 calls per day, so the pipeline is designed to stay well within both limits.
+Article data comes from the [Guardian Open Platform](https://open-platform.theguardian.com/) content API. The developer API key is for non-commercial use only, and this project is a non-commercial portfolio project. All article content remains the property of Guardian News & Media. 
+
+The key allows up to 1 call per second and 500 calls per day, so the pipeline is designed to stay well within both limits.
 
 ## Local development
 
@@ -195,7 +197,7 @@ It prompts for a search term, an optional start date (`dd-mm-yyyy`) and a queue 
 - [x] Pinned dependencies, Python 3.12 runtime, Terraform version constraints
 - [x] Bootstrap the state bucket in Terraform
 - [x] API key in SSM Parameter Store
-- [ ] CI on GitHub Actions (tests, black, bandit, `terraform validate`)
+- [x] CI on GitHub Actions (tests, black, bandit, `terraform validate`)
 - [ ] Scheduled runs with EventBridge, pagination, a watermark so only new articles are fetched, retries with backoff
 - [ ] Dead-letter queue and CloudWatch alarms
 - [ ] Consumer Lambda landing messages in S3 as a date-partitioned raw layer
