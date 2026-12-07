@@ -4,8 +4,10 @@ import requests
 import boto3
 import json
 import os
+from urllib3.util import Retry
 
 GUARDIANAPIS_URL = "https://content.guardianapis.com/search"
+REQUEST_TIMEOUT = (5, 30)
 
 
 def get_api_key() -> str:
@@ -34,6 +36,64 @@ def get_api_key() -> str:
         raise ValueError(
             "No API key: set GUARDIAN_API_KEY (local) or API_KEY_PARAMETER (Lambda)"
         )
+
+
+def make_session() -> requests.Session:
+    """Return a requests session that retries failed GET requests.
+
+    Requests that get a 429 or a 500, 502, 503 or 504 response are retried
+    up to 5 times with exponential backoff, waiting as long as a Retry-After
+    header asks when there is one.
+
+    Returns:
+        requests.Session: A session with the retry policy mounted for HTTPS.
+    """
+    retry = Retry(
+        total=5,
+        backoff_factor=1,
+        status_forcelist=[429, 500, 502, 503, 504],
+        allowed_methods=["GET"],
+        respect_retry_after_header=True,
+        raise_on_status=False,
+    )
+    adapter = requests.adapters.HTTPAdapter(max_retries=retry)
+    session = requests.Session()
+    session.mount("https://", adapter)
+    return session
+
+
+def fetch_page(
+    session: requests.Session,
+    api_key: str,
+    query: str,
+    page: int = 1,
+    from_date: str | None = None,
+) -> dict:
+    """Fetch one page of the Guardian search results.
+
+    Args:
+        session (requests.Session): A session with retries, e.g. from make_session().
+        api_key (str): The key to call the Guardian API.
+        query (str): The keyword(s) to search.
+        page (int, optional): The page number to fetch, starting at 1. Defaults to 1.
+        from_date (str, optional): Earliest publication date, as YYYY-MM-DD. Defaults to None (no lower limit).
+
+    Returns:
+        dict: The parsed JSON response, including paging fields.
+
+    Raises:
+        requests.HTTPError: If the response status is an error after retries.
+    """
+    params = {
+        "q": query,
+        "from-date": from_date,
+        "order-by": "newest",
+        "page": page,
+        "api-key": api_key,
+    }
+    response = session.get(url=GUARDIANAPIS_URL, params=params, timeout=REQUEST_TIMEOUT)
+    response.raise_for_status()
+    return response.json()
 
 
 def call_api(
