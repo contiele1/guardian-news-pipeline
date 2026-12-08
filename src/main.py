@@ -3,11 +3,14 @@ from botocore.exceptions import ClientError
 import requests
 import boto3
 import json
+import logging
 import os
 from urllib3.util import Retry
 
 GUARDIANAPIS_URL = "https://content.guardianapis.com/search"
 REQUEST_TIMEOUT = (5, 30)
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
 
 
 def get_api_key() -> str:
@@ -79,10 +82,10 @@ def fetch_page(
         from_date (str, optional): Earliest publication date, as YYYY-MM-DD. Defaults to None (no lower limit).
 
     Returns:
-        dict: The parsed JSON response, including paging fields.
+       dict: The parsed JSON response, including paging fields.
 
     Raises:
-        requests.HTTPError: If the response status is an error after retries.
+       requests.HTTPError: If the response status is an error after retries.
     """
     params = {
         "q": query,
@@ -94,6 +97,29 @@ def fetch_page(
     response = session.get(url=GUARDIANAPIS_URL, params=params, timeout=REQUEST_TIMEOUT)
     response.raise_for_status()
     return response.json()
+
+
+def fetch_all(
+    session: requests.Session, api_key: str, query: str, from_date: str | None = None
+) -> list[dict]:
+    """Fetch all matching articles. (Currently fetches only the first page; pagination is added next.)
+
+    Args:
+        session (requests.Session): A session with retries, e.g. from make_session().
+        api_key (str): The key to call the Guardian API.
+        query (str): The keyword(s) to search.
+        from_date (str, optional): Earliest publication date, as YYYY-MM-DD. Defaults to None (no lower limit).
+
+    Returns:
+        list[dict]: The selected fields of each article.
+    """
+
+    page_json = fetch_page(session, api_key, query, page=1, from_date=from_date)
+    articles = process_response_json(page_json)
+    logger.info(
+        json.dumps({"event": "page_fetched", "page": 1, "articles": len(articles)})
+    )
+    return articles
 
 
 def call_api(
@@ -148,21 +174,15 @@ def process_response_json(response_json: dict[str, Any]) -> list[dict[str, Any]]
     ]
 
 
-def send_to_queue(messages: list, sqs_name: str):
+def send_to_sqs(messages: list[dict], queue_name: str) -> list[str]:
     sqs = boto3.client("sqs", region_name="eu-west-2")
-    try:
-        queue_url = sqs.get_queue_url(QueueName=sqs_name)["QueueUrl"]
-        message_Ids = []
-        for message in messages:
-            message = json.dumps(message)
-            response = sqs.send_message(QueueUrl=queue_url, MessageBody=message)
-            print(response["MessageId"])
-            message_Ids.append(response["MessageId"])
-        return message_Ids
-    except ClientError as e:
-        print(f"AWS ClientError: {e.response['Error']['Message']}")
-    except Exception as e:
-        print(f"Unexpected error: {e}")
+    queue_url = sqs.get_queue_url(QueueName=queue_name)["QueueUrl"]
+    message_ids = []
+    for message in messages:
+        body = json.dumps(message)
+        response = sqs.send_message(QueueUrl=queue_url, MessageBody=body)
+        message_ids.append(response["MessageId"])
+    return message_ids
 
 
 def lambda_handler(event, context):
@@ -178,6 +198,6 @@ def lambda_handler(event, context):
     api_key = get_api_key()
 
     if messages := call_api(api_key, content, date):
-        send_to_queue(messages, sqs_name)
+        send_to_sqs(messages, sqs_name)
     else:
         print("No messages to send to queue")

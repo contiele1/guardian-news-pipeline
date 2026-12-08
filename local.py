@@ -1,7 +1,10 @@
 from datetime import datetime
+import logging
 import time
 from src.main import lambda_handler
 from dotenv import load_dotenv
+
+logging.basicConfig(level=logging.INFO)
 
 if __name__ == "__main__":
     while True:
