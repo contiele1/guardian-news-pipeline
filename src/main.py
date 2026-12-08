@@ -122,40 +122,6 @@ def fetch_all(
     return articles
 
 
-def call_api(
-    api_key: str, content: str, date: str = None, debug: bool = True
-) -> Optional[list[dict[str, Any]]]:
-    """Make a call to the Guardian search API.
-
-    Args:
-        api_key (str): API key for guardianpapis.com
-        content (str): Keyword to search
-        date (str): Date to start search from
-        debug (bool, optional): Print debug info. Defaults to True.
-
-    Returns:
-        Optional[list[dict[str, Any]]]: A list of relevant searches, or None
-        if something went wrong.
-    """
-    params = {"q": content, "from-date": date, "order-by": "newest", "api-key": api_key}
-    response = requests.get(url=GUARDIANAPIS_URL, params=params)
-
-    if response.status_code != 200:
-        print(f"Failed to get response: {response.status_code=}")
-        return None
-
-    if debug:
-        print(f"Response from the Guardian API: ${response}")
-
-    selected_results = process_response_json(response.json())
-
-    if not selected_results:
-        print(f"No results found for keyword {content}")
-        return None
-
-    return selected_results
-
-
 def process_response_json(response_json: dict[str, Any]) -> list[dict[str, Any]]:
     if "response" not in response_json:
         print("No 'response' in returned JSON")
@@ -175,6 +141,18 @@ def process_response_json(response_json: dict[str, Any]) -> list[dict[str, Any]]
 
 
 def send_to_sqs(messages: list[dict], queue_name: str) -> list[str]:
+    """Send one SQS message per article, as JSON.
+
+    Args:
+        messages (list[dict]): The articles to send, one dict per article.
+        queue_name (str): The name of the queue that will receive the messages.
+
+    Returns:
+        list[str]: The SQS message IDs, in sending order.
+
+    Raises:
+        botocore.exceptions.ClientError: For unknown queues or missing permissions.
+    """
     sqs = boto3.client("sqs", region_name="eu-west-2")
     queue_url = sqs.get_queue_url(QueueName=queue_name)["QueueUrl"]
     message_ids = []
@@ -185,7 +163,17 @@ def send_to_sqs(messages: list[dict], queue_name: str) -> list[str]:
     return message_ids
 
 
-def lambda_handler(event, context):
+def lambda_handler(event: dict, context):
+    """Fetch articles for the query and send them to SQS.
+
+    Args:
+        event (dict): Expected keys: content, sqs_name, and optionally date (YYYY-MM-DD).
+        context: The Lambda context object (unused).
+
+    Raises:
+        ValueError: For missing event keys.
+    """
+
     def required_contents(key: str) -> str:
         if value := event.get(key):
             return value
@@ -195,9 +183,17 @@ def lambda_handler(event, context):
     content = required_contents("content")
     sqs_name = required_contents("sqs_name")
     date = event.get("date")
-    api_key = get_api_key()
 
-    if messages := call_api(api_key, content, date):
-        send_to_sqs(messages, sqs_name)
+    logger.info(json.dumps({"event": "run_start", "query": content, "from_date": date}))
+
+    api_key = get_api_key()
+    session = make_session()
+    articles = fetch_all(session, api_key, content, from_date=date)
+    sent = 0
+    if articles:
+        sent = len(send_to_sqs(articles, sqs_name))
     else:
-        print("No messages to send to queue")
+        logger.info(json.dumps({"event": "nothing_to_send"}))
+    logger.info(
+        json.dumps({"event": "run_end", "fetched": len(articles), "sent": sent})
+    )
