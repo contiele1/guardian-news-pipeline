@@ -122,22 +122,25 @@ def fetch_all(
     return articles
 
 
+WANTED_KEYS = ("webPublicationDate", "webTitle", "webUrl")
+
+
 def process_response_json(response_json: dict[str, Any]) -> list[dict[str, Any]]:
-    if "response" not in response_json:
-        print("No 'response' in returned JSON")
-        return []
-    if "results" not in response_json["response"]:
-        print("No 'results' in returned JSON")
-        return []
-    results = response_json["response"]["results"]
-    return [
-        {
-            "webPublicationDate": result["webPublicationDate"],
-            "webTitle": result["webTitle"],
-            "webUrl": result["webUrl"],
-        }
-        for result in results
-    ]
+    """Select the wanted keys from each result in a Guardian search response.
+
+    Returns an empty list only when the search matched no articles.
+    Raises ValueError if the API returned an error or the JSON is missing
+    the expected keys.
+    """
+    response = response_json.get("response")
+    if response is None:
+        raise ValueError("No 'response' in returned JSON")
+    if response.get("status") != "ok":
+        message = response.get("message", "no message provided")
+        raise ValueError(f"Guardian API returned an error: {message}")
+    if "results" not in response:
+        raise ValueError("No 'results' in returned JSON")
+    return [{key: result[key] for key in WANTED_KEYS} for result in response["results"]]
 
 
 def send_to_sqs(messages: list[dict], queue_name: str) -> list[str]:
