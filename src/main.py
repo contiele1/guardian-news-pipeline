@@ -3,9 +3,14 @@ from botocore.exceptions import ClientError
 import requests
 import boto3
 import json
+import logging
 import os
+from urllib3.util import Retry
 
 GUARDIANAPIS_URL = "https://content.guardianapis.com/search"
+REQUEST_TIMEOUT = (5, 30)
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
 
 
 def get_api_key() -> str:
@@ -36,76 +41,142 @@ def get_api_key() -> str:
         )
 
 
-def call_api(
-    api_key: str, content: str, date: str = None, debug: bool = True
-) -> Optional[list[dict[str, Any]]]:
-    """Make a call to the Guardian search API.
+def make_session() -> requests.Session:
+    """Return a requests session that retries failed GET requests.
 
-    Args:
-        api_key (str): API key for guardianpapis.com
-        content (str): Keyword to search
-        date (str): Date to start search from
-        debug (bool, optional): Print debug info. Defaults to True.
+    Requests that get a 429 or a 500, 502, 503 or 504 response are retried
+    up to 5 times with exponential backoff, waiting as long as a Retry-After
+    header asks when there is one.
 
     Returns:
-        Optional[list[dict[str, Any]]]: A list of relevant searches, or None
-        if something went wrong.
+        requests.Session: A session with the retry policy mounted for HTTPS.
     """
-    params = {"q": content, "from-date": date, "order-by": "newest", "api-key": api_key}
-    response = requests.get(url=GUARDIANAPIS_URL, params=params)
+    retry = Retry(
+        total=5,
+        backoff_factor=1,
+        status_forcelist=[429, 500, 502, 503, 504],
+        allowed_methods=["GET"],
+        respect_retry_after_header=True,
+        raise_on_status=False,
+    )
+    adapter = requests.adapters.HTTPAdapter(max_retries=retry)
+    session = requests.Session()
+    session.mount("https://", adapter)
+    return session
 
-    if response.status_code != 200:
-        print(f"Failed to get response: {response.status_code=}")
-        return None
 
-    if debug:
-        print(f"Response from the Guardian API: ${response}")
+def fetch_page(
+    session: requests.Session,
+    api_key: str,
+    query: str,
+    page: int = 1,
+    from_date: str | None = None,
+) -> dict:
+    """Fetch one page of the Guardian search results.
 
-    selected_results = process_response_json(response.json())
+    Args:
+        session (requests.Session): A session with retries, e.g. from make_session().
+        api_key (str): The key to call the Guardian API.
+        query (str): The keyword(s) to search.
+        page (int, optional): The page number to fetch, starting at 1. Defaults to 1.
+        from_date (str, optional): Earliest publication date, as YYYY-MM-DD. Defaults to None (no lower limit).
 
-    if not selected_results:
-        print(f"No results found for keyword {content}")
-        return None
+    Returns:
+       dict: The parsed JSON response, including paging fields.
 
-    return selected_results
+    Raises:
+       requests.HTTPError: If the response status is an error after retries.
+    """
+    params = {
+        "q": query,
+        "from-date": from_date,
+        "order-by": "newest",
+        "page": page,
+        "api-key": api_key,
+    }
+    response = session.get(url=GUARDIANAPIS_URL, params=params, timeout=REQUEST_TIMEOUT)
+    response.raise_for_status()
+    return response.json()
+
+
+def fetch_all(
+    session: requests.Session, api_key: str, query: str, from_date: str | None = None
+) -> list[dict]:
+    """Fetch all matching articles. (Currently fetches only the first page; pagination is added next.)
+
+    Args:
+        session (requests.Session): A session with retries, e.g. from make_session().
+        api_key (str): The key to call the Guardian API.
+        query (str): The keyword(s) to search.
+        from_date (str, optional): Earliest publication date, as YYYY-MM-DD. Defaults to None (no lower limit).
+
+    Returns:
+        list[dict]: The selected fields of each article.
+    """
+
+    page_json = fetch_page(session, api_key, query, page=1, from_date=from_date)
+    articles = process_response_json(page_json)
+    logger.info(
+        json.dumps({"event": "page_fetched", "page": 1, "articles": len(articles)})
+    )
+    return articles
+
+
+WANTED_KEYS = ("webPublicationDate", "webTitle", "webUrl")
 
 
 def process_response_json(response_json: dict[str, Any]) -> list[dict[str, Any]]:
-    if "response" not in response_json:
-        print("No 'response' in returned JSON")
-        return []
-    if "results" not in response_json["response"]:
-        print("No 'results' in returned JSON")
-        return []
-    results = response_json["response"]["results"]
-    return [
-        {
-            "webPublicationDate": result["webPublicationDate"],
-            "webTitle": result["webTitle"],
-            "webUrl": result["webUrl"],
-        }
-        for result in results
-    ]
+    """Select the wanted keys from each result in a Guardian search response.
+
+    Returns an empty list only when the search matched no articles.
+    Raises ValueError if the API returned an error or the JSON is missing
+    the expected keys.
+    """
+    response = response_json.get("response")
+    if response is None:
+        raise ValueError("No 'response' in returned JSON")
+    if response.get("status") != "ok":
+        message = response.get("message", "no message provided")
+        raise ValueError(f"Guardian API returned an error: {message}")
+    if "results" not in response:
+        raise ValueError("No 'results' in returned JSON")
+    return [{key: result[key] for key in WANTED_KEYS} for result in response["results"]]
 
 
-def send_to_queue(messages: list, sqs_name: str):
+def send_to_sqs(messages: list[dict], queue_name: str) -> list[str]:
+    """Send one SQS message per article, as JSON.
+
+    Args:
+        messages (list[dict]): The articles to send, one dict per article.
+        queue_name (str): The name of the queue that will receive the messages.
+
+    Returns:
+        list[str]: The SQS message IDs, in sending order.
+
+    Raises:
+        botocore.exceptions.ClientError: For unknown queues or missing permissions.
+    """
     sqs = boto3.client("sqs", region_name="eu-west-2")
-    try:
-        queue_url = sqs.get_queue_url(QueueName=sqs_name)["QueueUrl"]
-        message_Ids = []
-        for message in messages:
-            message = json.dumps(message)
-            response = sqs.send_message(QueueUrl=queue_url, MessageBody=message)
-            print(response["MessageId"])
-            message_Ids.append(response["MessageId"])
-        return message_Ids
-    except ClientError as e:
-        print(f"AWS ClientError: {e.response['Error']['Message']}")
-    except Exception as e:
-        print(f"Unexpected error: {e}")
+    queue_url = sqs.get_queue_url(QueueName=queue_name)["QueueUrl"]
+    message_ids = []
+    for message in messages:
+        body = json.dumps(message)
+        response = sqs.send_message(QueueUrl=queue_url, MessageBody=body)
+        message_ids.append(response["MessageId"])
+    return message_ids
 
 
-def lambda_handler(event, context):
+def lambda_handler(event: dict, context):
+    """Fetch articles for the query and send them to SQS.
+
+    Args:
+        event (dict): Expected keys: content, sqs_name, and optionally date (YYYY-MM-DD).
+        context: The Lambda context object (unused).
+
+    Raises:
+        ValueError: For missing event keys.
+    """
+
     def required_contents(key: str) -> str:
         if value := event.get(key):
             return value
@@ -115,9 +186,17 @@ def lambda_handler(event, context):
     content = required_contents("content")
     sqs_name = required_contents("sqs_name")
     date = event.get("date")
-    api_key = get_api_key()
 
-    if messages := call_api(api_key, content, date):
-        send_to_queue(messages, sqs_name)
+    logger.info(json.dumps({"event": "run_start", "query": content, "from_date": date}))
+
+    api_key = get_api_key()
+    session = make_session()
+    articles = fetch_all(session, api_key, content, from_date=date)
+    sent = 0
+    if articles:
+        sent = len(send_to_sqs(articles, sqs_name))
     else:
-        print("No messages to send to queue")
+        logger.info(json.dumps({"event": "nothing_to_send"}))
+    logger.info(
+        json.dumps({"event": "run_end", "fetched": len(articles), "sent": sent})
+    )
