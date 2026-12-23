@@ -6,7 +6,6 @@ import json
 import logging
 import os
 from urllib3.util import Retry
-from pprint import pprint
 
 GUARDIANAPIS_URL = "https://content.guardianapis.com/search"
 REQUEST_TIMEOUT = (5, 30)
@@ -98,7 +97,6 @@ def fetch_page(
     }
     response = session.get(url=GUARDIANAPIS_URL, params=params, timeout=REQUEST_TIMEOUT)
     response.raise_for_status()
-    pprint(response.json())
     return response.json()
 
 
