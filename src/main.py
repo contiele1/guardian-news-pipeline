@@ -93,6 +93,7 @@ def fetch_page(
         "order-by": "newest",
         "page": page,
         "api-key": api_key,
+        "show-tags": "keyword,contributor",
     }
     response = session.get(url=GUARDIANAPIS_URL, params=params, timeout=REQUEST_TIMEOUT)
     response.raise_for_status()
