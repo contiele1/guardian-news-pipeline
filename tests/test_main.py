@@ -73,6 +73,7 @@ class TestFetchPage:
         assert kwargs["url"] == "https://content.guardianapis.com/search"
         assert kwargs["params"]["api-key"] == "test"
         assert kwargs["params"]["q"] == "Harry Potter"
+        assert kwargs["params"]["show-tags"] == "keyword,contributor"
         assert kwargs["timeout"] == (5, 30)
 
     def test_function_raises_error(self):
